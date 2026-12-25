@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>French tacos en 3D</title>
+<meta name="claude:search" content="Un french tacos en 3D à manipuler : galette grillée pliée, frites, viande et sauce fromagère. On le tourne, on le coupe en deux, on le déballe, on change la viande et la sauce. Objet Three.js entièrement généré en code, sur fond rouge ketchup et papier vichy.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bowlby+One&family=Rubik:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#c9271b,#4a0d0a);--ink:#fff6e0;--on:#ffc62e;--dark:#3a0b06}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Rubik,system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+header{position:fixed;top:20px;left:24px;right:24px;pointer-events:none}
+h1{font:400 clamp(32px,6vw,52px)/1.05 "Bowlby One",Impact,sans-serif;margin:0}
+p{margin:6px 0 0;max-width:34em}
+#panel{position:fixed;left:0;right:0;bottom:0;padding:12px 24px 16px;background:var(--dark);display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:center}
+fieldset{border:0;margin:0;padding:0}
+legend{padding:0 0 4px;font-size:14px}
+fieldset div{display:flex;background:#5e1810;border-radius:12px;padding:4px}
+button{flex:auto;min-height:44px;padding:0 14px;border:0;border-radius:9px;background:none;color:var(--ink);font:600 15px Rubik,system-ui,sans-serif;cursor:pointer}
+button[aria-pressed=true]{background:var(--on);color:var(--dark)}
+button:focus-visible{outline:3px solid #fff;outline-offset:1px}
+@media(max-width:700px){header{top:14px;left:16px;right:16px}#panel{padding:10px 12px 12px;gap:8px}fieldset{width:100%}button{padding:0 6px;font-size:14px}legend{font-size:13px;padding-bottom:2px}}
+</style>
+</head>
+<body>
+<canvas id="scene" role="img" aria-label="French tacos en 3D : galette grillée garnie de frites, viande et sauce fromagère"></canvas>
+<header><h1>French tacos</h1><p id="msg">Cuisson en cours…</p></header>
+<div id="panel"></div>
+
+<script type="importmap">{"imports":{
+"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script>
+<script>
+// Si le CDN ou WebGL manque, on le dit au lieu de laisser une page vide.
+const fail = () => { document.getElementById('msg').textContent = 'La 3D n’a pas pu démarrer (WebGL ou connexion indisponible).'; };
+window.addEventListener('error', fail, true);
+window.addEventListener('unhandledrejection', fail);
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+/* ---------- Outils : hasard reproductible et bruit 3D ---------- */
+const { sin, cos, abs, sign, min, max, sqrt, floor, PI, hypot } = Math;
+const clamp = (x, a = 0, b = 1) => min(b, max(a, x));
+const mix = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+let seed = 7;
+const rnd = (a = 0, b = 1) => {
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return a + (b - a) * (((t ^ (t >>> 14)) >>> 0) / 4294967296);
+};
+const hash = (x, y, z) => {
+  let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(z, 2147483647 ^ 0x5bd1e995);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+};
+function noise(x, y, z) {
+  const i = floor(x), j = floor(y), k = floor(z);
+  let a = x - i, b = y - j, c = z - k;
+  a *= a * (3 - 2 * a); b *= b * (3 - 2 * b); c *= c * (3 - 2 * c);
+  const e = (q, r) => mix(hash(i, q, r), hash(i + 1, q, r), a);
+  return mix(mix(e(j, k), e(j + 1, k), b), mix(e(j, k + 1), e(j + 1, k + 1), b), c) * 2 - 1;
+}
+const fbm = (x, y, z, o = 3) => {
+  let s = 0, a = .5;
+  for (; o--; a /= 2, x *= 2.03, y *= 2.03, z *= 2.03) s += a * noise(x, y, z);
+  return s;
+};
+
+/* ---------- Forme du tacos : une « brique » aux bords arrondis ---------- */
+const L = 2.15, W = 1.2, H = .66;      // demi-longueur, demi-largeur, demi-hauteur
+const NS = 3.4, NP = 5;                // rondeur de la section, rondeur du bout
+const SKIN = .065;                     // épaisseur de la galette
+
+// Rééchantillonne une courbe à pas constant pour éviter les textures étirées.
+function evenly(f, n = 4000) {
+  const pts = [f(0)], len = [0];
+  for (let i = 1; i <= n; i++) {
+    pts.push(f(i / n));
+    len.push(len[i - 1] + hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  }
+  return t => {
+    const d = clamp(t) * len[n];
+    let a = 0, b = n;
+    while (b - a > 1) { const m = (a + b) >> 1; len[m] <= d ? a = m : b = m; }
+    const k = (d - len[a]) / (len[b] - len[a] || 1);
+    return [mix(pts[a][0], pts[b][0], k), mix(pts[a][1], pts[b][1], k)];
+  };
+}
+const pw = (x, n) => sign(x) * abs(x) ** (2 / n);
+const section = evenly(t => [W * pw(cos(t * 2 * PI), NS), H * pw(sin(t * 2 * PI), NS)]);
+const profil = evenly(t => [L * pw(sin(t * PI / 2), NP), W * max(0, pw(cos(t * PI / 2), NP))]);
+const taper = x => 1 - .3 * (abs(x) / L) ** 4;
+
+// Point de la surface : u va de la coupe (0) au bout plié (1), v fait le tour.
+function base(u, v, sd) {
+  const [x, r] = profil(u), [z, y] = section(v - floor(v)), s = r / W;
+  return [sd * x, y * s * taper(x), z * s];
+}
+function normal(u, v, sd) {
+  const e = .004, u0 = max(0, u - e), u1 = min(.985, u + e);
+  const a = base(u0, v, sd), b = base(max(u1, u0 + e), v, sd), uu = min(u, .985);
+  const c = base(uu, v - e, sd), d = base(uu, v + e, sd);
+  const p = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], q = [d[0] - c[0], d[1] - c[1], d[2] - c[2]];
+  let n = [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+  const l = sd * (hypot(...n) || 1);
+  return n.map(k => k / l);
+}
+// Marques du grill à panini : rayures sur les faces plates seulement.
+function grill(x, y, z) {
+  const flat = smooth(.8, .94, abs(y) / (H * taper(x))) * smooth(L, L * .86, abs(x));
+  if (!flat) return 0;
+  const w = .43, q = x + z * .2 + .05 * noise(x * 2, 3, z * 2), d = abs(((q % w) + w) % w - w / 2);
+  return flat * smooth(.092, .05, d) * clamp(.8 + .75 * fbm(x * 1.7, 9 + y, z * 1.7));
+}
+// Plis : un grand rabat sur le dessus, et le bout replié comme un paquet.
+function plis(x, y, z) {
+  const top = smooth(-.1, .35, y / H), ax = abs(x);
+  const bord = .42 + .07 * sin(x * 1.9) + .04 * noise(x * 3, 1, 5);
+  const rabat = top * smooth(bord + .025, bord - .025, z) * smooth(-W, -.2, z);
+  const pointe = L * .985 - (W - abs(z)) * .3 + .03 * noise(z * 4, 2, x);
+  return .06 * rabat + .06 * smooth(pointe - .03, pointe + .03, ax) * smooth(H * .8, H * .1, abs(y));
+}
+const relief = (x, y, z) =>
+  .075 * fbm(x * 1.5, y * 1.8, z * 1.5) + .02 * fbm(x * 5, y * 5, z * 5, 2) + plis(x, y, z) - .028 * grill(x, y, z);
+
+function skinPoint(u, v, sd, inset) {
+  const p = base(u, v, sd), n = normal(u, v, sd), d = relief(...p) - inset;
+  return p.map((k, i) => k + n[i] * d);
+}
+// Maille (nu × nv) à partir d'une fonction ; flip corrige le sens des faces.
+function grid(nu, nv, f, flip) {
+  const pos = [], uv = [], idx = [];
+  for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) {
+    pos.push(...f(i / nu, j / nv)); uv.push(i / nu, j / nv);
+    if (i < nu && j < nv) {
+      const a = i * (nv + 1) + j, b = a + nv + 1;
+      flip ? idx.push(a, a + 1, b, b, a + 1, b + 1) : idx.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx); g.computeVertexNormals();
+  // Recoud les normales le long du raccord v = 0 / v = 1.
+  const n = g.attributes.normal;
+  for (let i = 0; i <= nu; i++) {
+    const a = i * (nv + 1), b = a + nv, m = new THREE.Vector3().fromBufferAttribute(n, a)
+      .add(new THREE.Vector3().fromBufferAttribute(n, b)).normalize();
+    n.setXYZ(a, m.x, m.y, m.z); n.setXYZ(b, m.x, m.y, m.z);
+  }
+  return g;
+}
+
+/* ---------- Texture de la galette, calculée pixel par pixel ---------- */
+const rgb = h => [h >> 16, h >> 8 & 255, h & 255];
+const PATE = rgb(0xe9c27e), DORE = rgb(0xbf7429), BRULE = rgb(0x4a210d);
+function skinMaps(sd) {
+  const w = 768, h = 1024, col = new Uint8Array(w * h * 4), bmp = new Uint8Array(w * h * 4);
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    const [x, y, z] = base(i / (w - 1), j / (h - 1), sd), k = (j * w + i) * 4;
+    const f = fbm(x * 2.4, y * 2.4, z * 2.4, 4), fine = noise(x * 34, y * 34, z * 34);
+    const plat = smooth(.6, 1, abs(y) / H);
+    const dore = clamp(.12 + .3 * plat + 1.1 * f + .05 * fine);
+    const cloque = smooth(.24, .42, fbm(x * 6 + 20, y * 6, z * 6, 2)) * .5;   // petites bulles grillées
+    const g = grill(x, y, z), halo = clamp(g * 1.15 + fine * .08 * g);
+    for (let c = 0; c < 3; c++) {
+      let q = mix(PATE[c], DORE[c], clamp(dore + cloque + g * .4));
+      q = mix(q, BRULE[c], halo * .86);
+      col[k + c] = clamp(q + fine * 5, 0, 255);
+      bmp[k + c] = clamp(135 + fine * 26 + f * 60 - g * 40 + cloque * 60, 0, 255);
+    }
+    col[k + 3] = bmp[k + 3] = 255;
+  }
+  return [col, bmp].map((d, i) => {
+    const t = new THREE.DataTexture(d, w, h);
+    if (!i) t.colorSpace = THREE.SRGBColorSpace;
+    t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
+    t.generateMipmaps = true; t.anisotropy = 8; t.needsUpdate = true;
+    return t;
+  });
+}
+
+/* ---------- Matières ---------- */
+const mat = (color, roughness, o) => new THREE.MeshPhysicalMaterial({ color, roughness, ...o });
+const mie = mat(0xecd09a, .9, { side: THREE.DoubleSide });
+const fromage = mat(0xffb02e, .3, { clearcoat: .6, clearcoatRoughness: .25, side: THREE.DoubleSide });
+const sauce = mat(0xffffff, .25, { clearcoat: .7, clearcoatRoughness: .2 });
+const friteMat = mat(0xffffff, .55, { vertexColors: true });
+const viandeMat = mat(0xffffff, .5, { vertexColors: true, clearcoat: .25, clearcoatRoughness: .4 });
+
+/* ---------- Ingrédients ---------- */
+function paint(g, f) {
+  const p = g.attributes.position, c = [], k = new THREE.Color();
+  for (let i = 0; i < p.count; i++) { k.set(f(p.getX(i), p.getY(i), p.getZ(i))); c.push(k.r, k.g, k.b); }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
+  return g;
+}
+const tint = (a, b, t) => new THREE.Color(a).lerp(new THREE.Color(b), clamp(t));
+const friteGeo = paint(new RoundedBoxGeometry(1, .19, .19, 3, .03), (x, y, z) =>
+  abs(x) > .49 ? '#fbd873' : tint('#f0a524', '#b9650f', smooth(.11, .13, hypot(y, z)) * .7 + noise(x * 7, y * 9, z * 9) * .3));
+
+function morceau(amp, freq, squash, light, dark, off) {
+  const g = new THREE.SphereGeometry(1, 40, 28), p = g.attributes.position, v = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i);
+    const n = fbm(v.x * freq + off, v.y * freq, v.z * freq, 3);
+    v.multiplyScalar(1 + amp * n); v.y *= squash;
+    p.setXYZ(i, v.x, v.y, v.z);
+  }
+  g.computeVertexNormals();
+  return paint(g, (x, y, z) => tint(light, dark, .35 + 1.5 * fbm(x * 2.6 + off, y * 2.6, z * 2.6, 3)));
+}
+function rondelle() {   // merguez : petit cylindre, peau foncée et chair claire
+  const g = new THREE.CylinderGeometry(1, 1, 1.1, 40, 6, false), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const s = 1 + .07 * noise(p.getX(i) * 3, p.getY(i) * 3, p.getZ(i) * 3);
+    p.setXYZ(i, p.getX(i) * s, p.getY(i) * s, p.getZ(i) * s);
+  }
+  g.computeVertexNormals();
+  return paint(g, (x, y, z) => tint(hypot(x, z) < .5 ? '#c4553a' : '#8f2a18', '#5a140b', .3 + noise(x * 6, y * 6, z * 6) * .5));
+}
+const VIANDES = {
+  poulet: { nom: 'Poulet', geo: morceau(.75, 1.5, .78, '#edbd7c', '#a85a1f', 3), r: .19 },
+  hachee: { nom: 'Hachée', geo: morceau(1.1, 2.6, .9, '#8a4a2a', '#3b180b', 11), r: .18 },
+  merguez: { nom: 'Merguez', geo: rondelle(), r: .145 }
+};
+const SAUCES = {
+  blanche: ['Blanche', 0xfff6e2], algerienne: ['Algérienne', 0xe0600f], samourai: ['Samouraï', 0xc01f0c]
+};
+
+// Vrai si le point tient dans la galette, avec une marge.
+const inside = (x, y, z, m) => {
+  const t = abs(x) / (L - m); if (t >= 1) return false;
+  const s = (1 - t ** NP) ** (1 / NP);
+  return (abs(z) / (W - m)) ** NS + (abs(y) / ((H - m) * taper(x))) ** NS < s ** NS;
+};
+
+/* ---------- Une moitié de tacos ---------- */
+const meats = [];
+function moitie(sd) {
+  const root = new THREE.Group(), shell = new THREE.Group(), fill = new THREE.Group();
+  root.add(shell, fill);
+  const add = (g, m, to) => { const o = new THREE.Mesh(g, m); o.castShadow = o.receiveShadow = true; to.add(o); return o; };
+
+  const [map, bumpMap] = skinMaps(sd);
+  add(grid(200, 300, (u, v) => skinPoint(u, v, sd, 0), sd < 0), mat(0xffffff, .78, { map, bumpMap, bumpScale: 1.6 }), shell);
+  add(grid(60, 160, (u, v) => skinPoint(u, v, sd, SKIN), sd > 0), mie, shell);
+  add(grid(3, 300, (t, v) => skinPoint(0, v, sd, t * SKIN), sd > 0), mie, shell);
+
+  // Le fromage fondu lie la garniture : un bloc un peu bosselé, fermé côté coupe.
+  const bloc = (u, v) => {
+    const p = base(u, v, sd), n = normal(u, v, sd), d = -mix(.09, .25, smooth(0, 1.2, abs(p[0]))) + .09 * fbm(p[0] * 3, p[1] * 3, p[2] * 3);
+    return p.map((k, i) => k + n[i] * d);
+  };
+  add(grid(70, 120, bloc, sd < 0), fromage, fill);
+  add(grid(40, 140, (r, v) => {
+    const e = bloc(0, v), y = e[1] * r * 1.03, z = e[2] * r * 1.03;
+    return [sd * (.04 - .13 * (1 - r ** 4) * (.5 + fbm(sd * 5, y * 3.2, z * 3.2))), y, z];
+  }, sd > 0), fromage, fill);
+
+  // Garniture : on tire des positions au sort et on garde celles qui ne se touchent pas.
+  const frites = [], viandes = [], pris = [];
+  const libre = (x, y, z, r) => pris.every(p => hypot((x - p[0]) * p[4], y - p[1], z - p[2]) > r + p[3]);
+  for (let i = 0; i < 5000; i++) {
+    const coupe = i < 1600, len = rnd(.75, 1.15), a = rnd(-.2, .2), b = rnd(-.14, .14);
+    const y = rnd(-H, H), z = rnd(-W, W);
+    if (rnd() < (i < 260 ? 0 : .6)) {   // la viande d'abord sur la tranche, les frites comblent
+      const x = coupe ? len / 2 - rnd(.05, .15) : rnd(.6, L), dx = len / 2 * cos(a) * cos(b), dz = len / 2 * sin(a), dy = len / 2 * sin(b);
+      if (!inside(x + dx, y + dy, z + dz, .2) || !inside(max(0, x - dx), y - dy, z - dz, .2) || !libre(x, y, z, .112)) continue;
+      pris.push([x, y, z, .112, .3]);
+      frites.push([sd * x, y, z, 0, -sd * a, sd * b, len]);
+    } else {
+      const x = coupe ? rnd(-.02, .1) : rnd(.35, L);
+      if (!inside(max(0, x), y, z, .25) || !libre(x, y, z, .145)) continue;
+      pris.push([x, y, z, .145, 1]);
+      viandes.push([sd * x, y, z, rnd(0, 6), rnd(0, 6), rnd(0, 6), rnd(.88, 1.12)]);
+    }
+  }
+  const o = new THREE.Object3D(), teinte = new THREE.Color();
+  const inst = (g, m, list, scale) => {
+    const im = new THREE.InstancedMesh(g, m, list.length);
+    list.forEach((p, i) => {
+      o.position.set(p[0], p[1], p[2]); o.rotation.set(p[3], p[4], p[5]); scale(o.scale, p[6]); o.updateMatrix();
+      im.setMatrixAt(i, o.matrix); im.setColorAt(i, teinte.setScalar(rnd(.82, 1.05)));
+    });
+    im.castShadow = im.receiveShadow = true; im.frustumCulled = false; fill.add(im);
+    return im;
+  };
+  inst(friteGeo, friteMat, frites, (s, k) => s.set(k, 1, 1));
+  for (const id in VIANDES) {
+    const im = inst(VIANDES[id].geo, viandeMat, viandes, (s, k) => s.setScalar(k * VIANDES[id].r));
+    meats.push([id, im]);
+  }
+
+  // Filets de sauce sur la tranche, puis coulures de fromage par-dessus le bord.
+  const extras = new THREE.Group(); root.add(extras);
+  for (let k = 0; k < 3; k++) {
+    const y0 = [-.27, .02, .3][k], pts = [];
+    for (let i = 0; i <= 9; i++) pts.push(new THREE.Vector3(
+      -sd * (.09 + .035 * sin(i * 2 + k)), y0 + .09 * sin(i * 1.5 + k * 2 + sd), mix(-.72, .72, i / 9) * (k === 1 ? .95 : .8) + .1 * sin(k + sd)));
+    // Tube d'épaisseur irrégulière et effilé aux bouts, pour un vrai filet de sauce.
+    const courbe = new THREE.CatmullRomCurve3(pts), g = new THREE.TubeGeometry(courbe, 120, 1, 12), p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const t = floor(i / 13) / 120, c = courbe.getPointAt(t);
+      const e = (.045 + .05 * noise(t * 9, k * 7, sd * 3)) * min(1, 9 * t, 9 * (1 - t)) + .004;
+      p.setXYZ(i, c.x + (p.getX(i) - c.x) * e * .8, c.y + (p.getY(i) - c.y) * e * 1.3, c.z + (p.getZ(i) - c.z) * e);
+    }
+    g.computeVertexNormals();
+    add(g, sauce, extras);
+  }
+  [[-.55, .3], [-.38, .14], [.42, .24]].forEach(([z, len], i) => {
+    const zz = z * sd, prof = [], yb = -H * .62;
+    for (let j = 0; j <= 24; j++) {
+      const t = j / 24;    // une goutte : fine en haut, ronde en bas
+      prof.push(new THREE.Vector2((.05 + .014 * smooth(.45, .85, t)) * sqrt(max(0, 1 - max(0, (t - .8) / .2) ** 2)) + .1 * (1 - t) ** 3, -t * (len + .12)));
+    }
+    const m = add(new THREE.LatheGeometry(prof, 20), fromage, extras);
+    m.position.set(-sd * .05, yb + .1, zz); m.scale.x = .8; m.rotation.x = (i - 1.5) * .05;
+  });
+  return { root, shell, extras };
+}
+
+/* ---------- Scène ---------- */
+const canvas = document.getElementById('scene');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = .92;
+const scene = new THREE.Scene();
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), .04).texture;
+scene.environmentIntensity = .5;
+const camera = new THREE.PerspectiveCamera(32, 1, .1, 100);
+
+const soleil = new THREE.DirectionalLight(0xffe6c0, 3);
+soleil.position.set(-3.5, 6.5, 5);
+soleil.castShadow = true;
+soleil.shadow.mapSize.set(2048, 2048);
+Object.assign(soleil.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6, near: 1, far: 18 });
+soleil.shadow.bias = -.0004; soleil.shadow.normalBias = .025; soleil.shadow.radius = 5;
+const contre = new THREE.DirectionalLight(0xffb27a, 1.1);
+contre.position.set(5, 3, -5);
+const face = new THREE.DirectionalLight(0xffe9d2, 1.3);   // débouche les tranches
+face.position.set(1, 1.6, 8);
+scene.add(soleil, contre, face);
+
+// Papier vichy légèrement froissé.
+{
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fffaf0'; x.fillRect(0, 0, 128, 128);
+  x.fillStyle = 'rgba(200,24,14,.62)'; x.fillRect(0, 0, 64, 128); x.fillRect(0, 0, 128, 64);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(13, 9); t.anisotropy = 8;
+  const g = new THREE.PlaneGeometry(8.6, 6, 120, 90).rotateX(-PI / 2), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const a = p.getX(i), b = p.getZ(i), bord = smooth(.72, 1, max(abs(a) / 4.3, abs(b) / 3));
+    p.setY(i, -.04 + .03 * fbm(a, 0, b) + bord * (.12 + .3 * fbm(a * .9, 4, b * .9)));
+  }
+  g.computeVertexNormals();
+  const papier = new THREE.Mesh(g, mat(0xffffff, .85, { map: t, side: THREE.DoubleSide }));
+  papier.receiveShadow = papier.castShadow = true;
+  const ombre = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-PI / 2), new THREE.ShadowMaterial({ opacity: .3 }));
+  ombre.position.y = -.14; ombre.receiveShadow = true;
+  scene.add(papier, ombre);
+}
+
+const D = moitie(1), G = moitie(-1);     // moitié droite, moitié gauche
+scene.add(D.root, G.root);
+
+/* ---------- Vues et animation ---------- */
+// Chaque vue : [x, z, angle] des deux moitiés, glissement des galettes, distance et angle de caméra.
+const VUES = {
+  entier: { nom: 'Entier', d: [0, 0, 0], g: [0, 0, 0], slide: 0, dist: 8.2, cam: [.5, .62] },
+  coupe: { nom: 'Coupé', d: [1.05, .55, 1.0], g: [-1.35, .75, -1.25], slide: 0, dist: 9.2, cam: [.02, .5] },
+  deballe: { nom: 'Déballé', d: [0, 0, 0], g: [0, 0, 0], slide: 1.75, dist: 11.2, cam: [.25, .55] }
+};
+const etat = { vue: 'coupe', viande: 'poulet', sauce: 'algerienne' };
+const lire = v => [...v.d, ...v.g, v.slide];
+let cur = lire(VUES.coupe), from = cur, to = cur, t = 1, camFrom, camTo;
+const calme = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = !calme; controls.enablePan = false;
+controls.minDistance = 4; controls.maxPolarAngle = 1.5;
+controls.target.set(0, .5, 0);
+
+const zoom = () => max(1, 1.35 / camera.aspect);   // recule sur écran étroit
+const camPos = v => new THREE.Vector3().setFromSphericalCoords(v.dist * zoom(), PI / 2 - v.cam[1], v.cam[0]).add(controls.target);
+
+function pose() {
+  D.root.position.set(cur[0], H + .02, cur[1]); D.root.rotation.y = cur[2];
+  G.root.position.set(cur[3], H + .02, cur[4]); G.root.rotation.y = cur[5];
+  D.shell.position.x = cur[6]; G.shell.position.x = -cur[6];
+  D.extras.visible = G.extras.visible = abs(cur[2]) > .12;   // rien ne coule tant que c'est fermé
+}
+function aller(id) {
+  etat.vue = id; from = cur.slice(); to = lire(VUES[id]); t = calme ? 1 : 0;
+  camFrom = camera.position.clone(); camTo = camPos(VUES[id]);
+  if (calme) { cur = to; camera.position.copy(camTo); pose(); }
+}
+function garnir() {
+  for (const [id, m] of meats) m.visible = id === etat.viande;
+  sauce.color.set(SAUCES[etat.sauce][1]);
+}
+canvas.addEventListener('pointerdown', () => { camTo = null; });   // la main de l'utilisateur prime
+canvas.addEventListener('wheel', () => { camTo = null; }, { passive: true });
+
+/* ---------- Commandes ---------- */
+const panel = document.getElementById('panel');
+const groupe = (cle, titre, choix, fait) => {
+  const f = document.createElement('fieldset');
+  f.innerHTML = `<legend>${titre}</legend><div>${choix.map(([id, nom]) => `<button type="button" id="${cle}-${id}">${nom}</button>`).join('')}</div>`;
+  const maj = () => choix.forEach(([id]) => f.querySelector(`#${cle}-${id}`).setAttribute('aria-pressed', etat[cle] === id));
+  choix.forEach(([id]) => f.querySelector(`#${cle}-${id}`).addEventListener('click', () => { etat[cle] = id; fait(id); maj(); }));
+  maj(); panel.append(f);
+};
+groupe('vue', 'Vue', Object.entries(VUES).map(([k, v]) => [k, v.nom]), aller);
+groupe('viande', 'Viande', Object.entries(VIANDES).map(([k, v]) => [k, v.nom]), garnir);
+groupe('sauce', 'Sauce', Object.entries(SAUCES).map(([k, v]) => [k, v[0]]), garnir);
+
+function taille() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setPixelRatio(min(devicePixelRatio, 2));
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  // Décale l'image pour centrer le tacos entre le titre et les commandes.
+  const haut = document.querySelector('header').offsetHeight, bas = panel.offsetHeight;
+  camera.setViewOffset(w, h, 0, (bas - haut) / 2, w, h);
+  controls.maxDistance = 16 * zoom();
+  camera.position.copy(camPos(VUES[etat.vue])); camTo = null;
+}
+addEventListener('resize', taille);
+document.getElementById('msg').textContent = 'Glissez pour le tourner, pincez ou utilisez la molette pour zoomer.';
+garnir(); pose(); taille();
+
+const horloge = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = min(horloge.getDelta(), .05);
+  if (t < 1) {
+    t = min(1, t + dt / 1.1);
+    const k = t * t * (3 - 2 * t);
+    cur = from.map((a, i) => mix(a, to[i], k));
+    if (camTo) camera.position.lerpVectors(camFrom, camTo, k);
+    pose();
+  }
+  controls.update();
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
